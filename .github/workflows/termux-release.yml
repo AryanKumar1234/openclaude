@@ -1,0 +1,103 @@
+name: Build Termux release
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    env:
+      TAG: v0.39.0
+    steps:
+      - name: Get source at tag v0.39.0
+        uses: actions/checkout@v4
+        with:
+          ref: v0.39.0
+
+      - name: Set up Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: .bun-version
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version-file: .node-version
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Build
+        run: bun run build
+
+      - name: Check the CLI starts
+        run: node bin/openclaude --version
+
+      - name: Pack npm tarball
+        id: pack
+        run: |
+          set -euo pipefail
+          npm pack --ignore-scripts
+          TGZ="$(ls -1 twigpine-openclaude-*.tgz | head -n 1)"
+          echo "tgz=$TGZ" >> "$GITHUB_OUTPUT"
+
+      - name: Test the packed tarball
+        run: |
+          set -euo pipefail
+          npm install -g --prefix "$RUNNER_TEMP/prefix" "./${{ steps.pack.outputs.tgz }}"
+          "$RUNNER_TEMP/prefix/bin/openclaude" --version
+
+      - name: Write Termux installer
+        run: |
+          set -euo pipefail
+          cat > install-termux.sh <<EOF
+          #!/data/data/com.termux/files/usr/bin/bash
+          # Install OpenClaude ${TAG} in Termux.
+          set -e
+          pkg update
+          pkg upgrade -y
+          pkg install -y nodejs-lts git ripgrep npm
+          npm install -g "https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/${{ steps.pack.outputs.tgz }}"
+          openclaude --version
+          EOF
+          chmod +x install-termux.sh
+          cat install-termux.sh
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            cat > notes.md <<EOF
+          # OpenClaude ${TAG} for Termux (Android)
+
+          This is the program built from source at tag ${TAG}.
+          It installs in Termux, not as an APK.
+
+          ## Install on your phone
+
+          1. Install Termux from F-Droid: https://f-droid.org/en/packages/com.termux/
+          2. Open Termux and run these commands:
+
+             \`\`\`bash
+             pkg update && pkg upgrade
+             pkg install nodejs-lts git ripgrep npm
+             npm install -g https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/${{ steps.pack.outputs.tgz }}
+             openclaude --version
+             openclaude
+             \`\`\`
+
+          3. Inside OpenClaude, run \`/provider\` to choose a provider.
+
+          ## Files
+
+          - \`${{ steps.pack.outputs.tgz }}\`: the OpenClaude program, built at tag ${TAG}.
+          - \`install-termux.sh\`: a script that runs the install steps above.
+          EOF
+            gh release create "$TAG" --title "OpenClaude ${TAG} for Termux (Android)" --notes-file notes.md
+          fi
+          gh release upload "$TAG" "${{ steps.pack.outputs.tgz }}" install-termux.sh --clobber
